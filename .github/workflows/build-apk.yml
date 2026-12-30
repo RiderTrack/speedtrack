@@ -137,16 +137,25 @@ jobs:
           echo "✅ versionName $VERSION / versionCode $VERSION_CODE"
 
       # 🔐 PERMISOS + SERVICIO + RECEIVER en el manifest:
+      #  • permisos ANTES de <application> (nivel manifest)
+      #  • servicio + receiver DENTRO de <application> (patrón
+      #    PowerTrack: se insertan antes del cierre </application>)
       #  • SYSTEM_ALERT_WINDOW → la burbuja sobre otras apps
       #  • FOREGROUND_SERVICE_LOCATION + servicio type=location
       #    → el GPS sigue con pantalla apagada (Android 14+)
       #  • ACCESS_FINE_LOCATION → el GPS
       #  • RECEIVE_BOOT_COMPLETED → re-encendido tras reinicio
+      #  • REQUEST_INSTALL_PACKAGES → el instalador de las
+      #    actualizaciones in-app (mismo que PowerTrack)
       - name: Update AndroidManifest (permisos + servicio + arranque)
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
-          sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />\n    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.VIBRATE" />\n    <service android:name="com.ridertrack.speedtrack.VelocimetroService" android:exported="false" android:foregroundServiceType="location" />\n    <receiver android:name="com.ridertrack.speedtrack.ArranqueReceiver" android:exported="true">\n      <intent-filter>\n        <action android:name="android.intent.action.BOOT_COMPLETED" />\n      </intent-filter>\n    </receiver>\n    <application|' "$MANIFEST"
+          # permisos (nivel <manifest>, antes de <application>)
+          sed -i 's|<application|<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />\n    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.VIBRATE" />\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <application|' "$MANIFEST"
+          # servicio + receiver (DENTRO de <application>, antes del cierre)
+          sed -i 's|</application>|<service\n            android:name="com.ridertrack.speedtrack.VelocimetroService"\n            android:exported="false"\n            android:foregroundServiceType="location" />\n        <receiver\n            android:name="com.ridertrack.speedtrack.ArranqueReceiver"\n            android:exported="true">\n            <intent-filter>\n                <action android:name="android.intent.action.BOOT_COMPLETED" />\n            </intent-filter>\n        </receiver>\n    </application>|' "$MANIFEST"
           echo "✅ Permisos en el manifest:" && grep -c "uses-permission" "$MANIFEST"
+          echo "✅ Servicio + receiver dentro de <application>:" && grep -c "VelocimetroService\|ArranqueReceiver" "$MANIFEST"
 
       - name: Set Gradle permissions
         run: chmod +x android/gradlew
