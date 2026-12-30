@@ -1,13 +1,20 @@
 import { useEffect, useState } from 'react'
-import { Droplets, RotateCcw } from 'lucide-react'
+import { BarChart3, Droplets, History, RotateCcw } from 'lucide-react'
 import { Boton } from '@/components/ui/Boton'
 import { useToast } from '@/components/ui/Toast'
+import { GraficoSemanal } from '@/components/velocimetro/GraficoSemanal'
 import { esNativo, vibrar } from '@/core/natives/plataforma'
-import { ajustarMantenimiento, estadoVelocimetro, reiniciarMantenimiento } from '@/core/natives/velocimetro'
+import {
+  ajustarMantenimiento,
+  estadoVelocimetro,
+  historialVelocimetro,
+  reiniciarMantenimiento,
+} from '@/core/natives/velocimetro'
 import { guardar, leer } from '@/core/storage/almacenamiento'
+import { leerAjustes } from '@/core/velocimetro/useVelocimetroWeb'
+import { leerHistorial, registrarCambioAceite } from '@/core/historial/historial'
 import { nivelMantenimiento, restanteKm } from '@/core/velocimetro/velocidad'
-import type { Ajustes, EstadoVelocimetro } from '@/types'
-import { AJUSTES_POR_DEFECTO } from '@/types'
+import type { Ajustes, EstadoVelocimetro, Historial } from '@/types'
 
 // ═══════════════════════════════════════════════════════════
 // 🛢️ MANTENIMIENTO — el recordatorio del cambio de aceite:
@@ -17,6 +24,8 @@ import { AJUSTES_POR_DEFECTO } from '@/types'
 // • semáforo: verde → amarillo (80%) → rojo (vencido)
 // • botón grande para REINICIAR el contador cuando hacés el
 //   cambio — ese es el único trámite, todo lo demás es automático.
+// • HISTORIAL: cada cambio queda anotado (fecha + km) y abajo
+//   el gráfico de los kilómetros de los últimos 7 días.
 // ═══════════════════════════════════════════════════════════
 
 const OPCIONES_KM = [1000, 1500, 2000, 2500, 3000, 4000, 5000]
@@ -24,9 +33,10 @@ const OPCIONES_KM = [1000, 1500, 2000, 2500, 3000, 4000, 5000]
 export function MantenimientoView() {
   const nativo = esNativo()
   const { mostrar } = useToast()
-  const [ajustes, setAjustes] = useState<Ajustes>(() => leer<Ajustes>('ajustes', AJUSTES_POR_DEFECTO))
+  const [ajustes, setAjustes] = useState<Ajustes>(() => leerAjustes())
   const [estado, setEstado] = useState<EstadoVelocimetro | null>(null)
   const [intervaloLocal, setIntervaloLocal] = useState(ajustes.intervaloAceiteKm)
+  const [hist, setHist] = useState<Historial>({ dias: [], aceite: [] })
 
   // estado en vivo (nativo: polling; web: de localStorage)
   useEffect(() => {
@@ -44,20 +54,35 @@ export function MantenimientoView() {
     }
   }, [nativo])
 
+  // historial (nativo: plugin; web: localStorage)
   useEffect(() => {
-    if (nativo) return
-    // modo web: odómetro del navegador
+    if (nativo) {
+      let vivo = true
+      const pedirHist = async () => {
+        const h = await historialVelocimetro()
+        if (vivo && h) setHist(h)
+      }
+      void pedirHist()
+      const t = window.setInterval(pedirHist, 4000)
+      return () => {
+        vivo = false
+        window.clearInterval(t)
+      }
+    }
     const refrescar = () => {
       const odo = leer<{ totalM: number; dayM: number; dayStamp: number; aceiteM: number }>('odometro', {
         totalM: 0, dayM: 0, dayStamp: 0, aceiteM: 0,
       })
-      const intervalo = ajustes.intervaloAceiteKm
-      const aceiteKm = odo.aceiteM / 1000
       setEstado({
         corriendo: false, velKmh: 0, hoyKm: odo.dayM / 1000, totalKm: odo.totalM / 1000,
-        aceiteKm, intervaloAceiteKm: intervalo, restanteKm: restanteKm(aceiteKm, intervalo),
-        nivel: nivelMantenimiento(aceiteKm, intervalo),
+        aceiteKm: odo.aceiteM / 1000, intervaloAceiteKm: ajustes.intervaloAceiteKm,
+        restanteKm: restanteKm(odo.aceiteM / 1000, ajustes.intervaloAceiteKm),
+        nivel: nivelMantenimiento(odo.aceiteM / 1000, ajustes.intervaloAceiteKm),
+        velMaxHoy: 0, recordVel: 0, velPromedio: 0, tiempoMovidoS: 0,
+        zonaAmarillaKm: ajustes.zonaAmarillaKm, zonaRojaKm: ajustes.zonaRojaKm,
+        limiteExcesoKmh: ajustes.limiteExcesoKmh, excesoActivo: ajustes.excesoActivo,
       })
+      setHist(leerHistorial(odo.dayM / 1000))
     }
     refrescar()
     const t = window.setInterval(refrescar, 3000)
@@ -81,7 +106,7 @@ export function MantenimientoView() {
     mostrar(`Cambio de aceite cada ${formatear(km)} km`, 'ok')
   }
 
-  // ── reiniciar (ya hice el cambio) ──
+  // ── reiniciar (ya hice el cambio) + queda anotado en el historial ──
   async function reiniciar() {
     vibrar('fuerte')
     if (nativo) {
@@ -89,6 +114,8 @@ export function MantenimientoView() {
         await reiniciarMantenimiento()
         mostrar('Contador de aceite en cero — aceite nuevo 🛢️✨', 'ok', 3200)
         setEstado(await estadoVelocimetro())
+        const h = await historialVelocimetro()
+        if (h) setHist(h)
       } catch {
         mostrar('No se pudo reiniciar', 'error')
       }
@@ -96,9 +123,11 @@ export function MantenimientoView() {
       const odo = leer<{ totalM: number; dayM: number; dayStamp: number; aceiteM: number }>('odometro', {
         totalM: 0, dayM: 0, dayStamp: 0, aceiteM: 0,
       })
+      registrarCambioAceite(odo.totalM / 1000)
       guardar('odometro', { ...odo, aceiteM: 0 })
       mostrar('Contador de aceite en cero — aceite nuevo 🛢️✨', 'ok', 3200)
       setEstado((e) => (e ? { ...e, aceiteKm: 0, restanteKm: e.intervaloAceiteKm, nivel: 'verde' } : e))
+      setHist(leerHistorial(odo.dayM / 1000))
     }
   }
 
@@ -171,9 +200,60 @@ export function MantenimientoView() {
         Ya hice el cambio — reiniciar contador
       </Boton>
       <p className="-mt-2 text-center text-[11px] text-neutral-400">
-        Tocá cuando termines de cambiar el aceite: el contador vuelve a cero y el
-        recordatorio arranca de nuevo.
+        Tocá cuando terminés de cambiar el aceite: el contador vuelve a cero, queda anotado en el
+        historial y el recordatorio arranca de nuevo.
       </p>
+
+      {/* ── gráfico semanal de km ── */}
+      <div className="rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
+        <div className="flex items-center gap-2 text-neutral-500 dark:text-neutral-400">
+          <BarChart3 className="h-4 w-4" />
+          <h2 className="text-[11px] font-semibold uppercase tracking-wide">Kilómetros de los últimos 7 días</h2>
+        </div>
+        <div className="mt-3">
+          <GraficoSemanal dias={hist.dias} />
+        </div>
+      </div>
+
+      {/* ── historial de cambios de aceite ── */}
+      <div className="rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-neutral-500 dark:text-neutral-400">
+            <History className="h-4 w-4" />
+            <h2 className="text-[11px] font-semibold uppercase tracking-wide">Cambios de aceite</h2>
+          </div>
+          <span className="numeros-tab text-xs font-bold text-acento">
+            {hist.aceite.length} {hist.aceite.length === 1 ? 'cambio' : 'cambios'}
+          </span>
+        </div>
+        {hist.aceite.length === 0 ? (
+          <p className="mt-2 text-xs leading-relaxed text-neutral-400">
+            Todavía no hay cambios anotados — cada vez que toques «Ya hice el cambio» queda acá
+            la fecha y los km que tenía la moto.
+          </p>
+        ) : (
+          <ul className="mt-2 divide-y divide-neutral-100 text-xs dark:divide-neutral-800">
+            {hist.aceite
+              .slice()
+              .reverse()
+              .map((c, i) => {
+                const anterior = i < hist.aceite.length - 1 ? hist.aceite[hist.aceite.length - 2 - i].km : null
+                const duro = anterior != null ? c.km - anterior : null
+                return (
+                  <li key={c.t} className="flex items-center justify-between gap-3 py-2">
+                    <span className="numeros-tab font-semibold text-neutral-700 dark:text-neutral-200">
+                      {fechaCorta(c.t)}
+                    </span>
+                    <span className="numeros-tab text-neutral-500 dark:text-neutral-400">
+                      {formatear(c.km)} km
+                      {duro != null && duro > 0 ? ` · duró ${formatear(duro)} km` : ''}
+                    </span>
+                  </li>
+                )
+              })}
+          </ul>
+        )}
+      </div>
 
       {/* ── intervalo ── */}
       <div className="rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
@@ -207,4 +287,10 @@ export function MantenimientoView() {
 
 function formatear(km: number): string {
   return km >= 100 ? km.toFixed(0).replace(',', '.') : km.toFixed(1)
+}
+
+function fechaCorta(ms: number): string {
+  const d = new Date(ms)
+  const meses = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'set', 'oct', 'nov', 'dic']
+  return `${d.getDate()} ${meses[d.getMonth()]} ${d.getFullYear()}`
 }

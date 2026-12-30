@@ -1,6 +1,7 @@
 import { registerPlugin } from '@capacitor/core'
 import { esNativo } from '@/core/natives/plataforma'
-import type { EstadoVelocimetro, NivelMantenimiento } from '@/types'
+import { ESTADO_CERO } from '@/types'
+import type { EstadoVelocimetro, Historial, NivelMantenimiento } from '@/types'
 
 // ═══════════════════════════════════════════════════════════
 // ⚡ PLUGIN NATIVO "VelocimetroTrack" — el corazón de la app.
@@ -16,14 +17,21 @@ import type { EstadoVelocimetro, NivelMantenimiento } from '@/types'
 //     y PowerTrack)
 //   • iniciar / detener → enciende/apaga el servicio en
 //     primer plano (GPS + burbuja flotante)
-//   • estado → velocidad, km del día, km totales y aceite,
-//     para el panel de la app
-//   • ajustarMantenimiento / reiniciarMantenimiento → el
-//     recordatorio de cambio de aceite
+//   • estado → velocidad, km, aceite, estadísticas y zonas
+//   • ajustarMantenimiento / reiniciarMantenimiento → aceite
+//   • ajustarVisual → zonas de color + límite de exceso
+//   • historial → días para el gráfico + cambios de aceite
 //
 // En web no existe el plugin → todo degrada silenciosamente y
 // el panel usa el GPS del navegador (useVelocimetroWeb).
 // ═══════════════════════════════════════════════════════════
+
+interface OpcionesVisual {
+  zonaAmarillaKm?: number
+  zonaRojaKm?: number
+  limiteExcesoKmh?: number
+  excesoActivo?: boolean
+}
 
 interface VelocimetroTrackPlugin {
   /** ¿Ya concedió el permiso de ubicación (GPS)? */
@@ -35,29 +43,22 @@ interface VelocimetroTrackPlugin {
   /** Abre el ajuste «Mostrar sobre otras apps» de SpeedTrack. */
   abrirAjustesEncima(): Promise<void>
   /** Enciende el servicio: GPS + notificación + burbuja flotante. */
-  iniciar(opciones: { intervaloAceiteKm?: number }): Promise<void>
+  iniciar(opciones: { intervaloAceiteKm?: number } & OpcionesVisual): Promise<void>
   /** Apaga el servicio y quita la burbuja. */
   detener(): Promise<void>
   /** Estado vivo del velocímetro. */
   estado(): Promise<EstadoVelocimetro>
+  /** Historial (días + cambios de aceite) para el gráfico. */
+  historial(): Promise<Historial>
   /** Cambia cada cuántos km toca el cambio de aceite. */
   ajustarMantenimiento(opciones: { intervaloKm: number }): Promise<void>
   /** Reinicia el contador de aceite (ya hice el cambio). */
   reiniciarMantenimiento(): Promise<void>
+  /** Cambia zonas de color y límite de exceso — en vivo. */
+  ajustarVisual(opciones: OpcionesVisual): Promise<void>
 }
 
 const plugin = registerPlugin<VelocimetroTrackPlugin>('VelocimetroTrack')
-
-const ESTADO_CERO: EstadoVelocimetro = {
-  corriendo: false,
-  velKmh: 0,
-  hoyKm: 0,
-  totalKm: 0,
-  aceiteKm: 0,
-  intervaloAceiteKm: 2000,
-  restanteKm: 2000,
-  nivel: 'verde',
-}
 
 /** ¿Ya concedió el permiso de ubicación? (web: false) */
 export async function permisoUbicacion(): Promise<boolean> {
@@ -104,15 +105,23 @@ export async function abrirAjustesEncima(): Promise<boolean> {
 }
 
 /** Enciende el velocímetro (servicio + burbuja). */
-export async function iniciarVelocimetro(intervaloAceiteKm?: number): Promise<void> {
+export async function iniciarVelocimetro(opciones?: { intervaloAceiteKm?: number } & OpcionesVisual): Promise<void> {
   if (!esNativo()) return
-  await plugin.iniciar({ intervaloAceiteKm })
+  try {
+    await plugin.iniciar(opciones ?? {})
+  } catch {
+    /* ajustes viejos sin las nuevas claves — el servicio usa las guardadas */
+  }
 }
 
 /** Apaga el velocímetro. */
 export async function detenerVelocimetro(): Promise<void> {
   if (!esNativo()) return
-  await plugin.detener()
+  try {
+    await plugin.detener()
+  } catch {
+    /* sin servicio corriendo */
+  }
 }
 
 /** Estado vivo (web: el estado cero — el panel usa su propio hook). */
@@ -129,9 +138,27 @@ export async function estadoVelocimetro(): Promise<EstadoVelocimetro> {
       intervaloAceiteKm: r.intervaloAceiteKm ?? 2000,
       restanteKm: r.restanteKm ?? 0,
       nivel: normalizarNivel(r.nivel),
+      velMaxHoy: r.velMaxHoy ?? 0,
+      recordVel: r.recordVel ?? 0,
+      velPromedio: r.velPromedio ?? 0,
+      tiempoMovidoS: r.tiempoMovidoS ?? 0,
+      zonaAmarillaKm: r.zonaAmarillaKm ?? 40,
+      zonaRojaKm: r.zonaRojaKm ?? 70,
+      limiteExcesoKmh: r.limiteExcesoKmh ?? 80,
+      excesoActivo: r.excesoActivo !== false,
     }
   } catch {
     return ESTADO_CERO
+  }
+}
+
+/** Historial para el gráfico semanal y la lista de cambios de aceite. */
+export async function historialVelocimetro(): Promise<Historial | null> {
+  if (!esNativo()) return null
+  try {
+    return await plugin.historial()
+  } catch {
+    return null
   }
 }
 
@@ -152,6 +179,16 @@ export async function reiniciarMantenimiento(): Promise<void> {
     await plugin.reiniciarMantenimiento()
   } catch {
     /* web */
+  }
+}
+
+/** Cambia zonas de color y límite de exceso — en vivo. */
+export async function ajustarVisual(opciones: OpcionesVisual): Promise<void> {
+  if (!esNativo()) return
+  try {
+    await plugin.ajustarVisual(opciones)
+  } catch {
+    /* web — queda guardado igual en los ajustes locales */
   }
 }
 

@@ -130,6 +130,7 @@ public class VelocimetroPlugin extends Plugin {
       if (intervalo != null && intervalo > 0) {
         VelocimetroService.ajustarMantenimiento(getContext(), intervalo);
       }
+      aplicarVisual(call);
       VelocimetroService.arrancar(getContext());
       call.resolve();
     } catch (Throwable t) {
@@ -159,6 +160,54 @@ public class VelocimetroPlugin extends Plugin {
       r.put("corriendo", false);
       r.put("velKmh", 0);
       call.resolve(r);
+    }
+  }
+
+  // ── historial (gráfico semanal + cambios de aceite) ──
+
+  @PluginMethod
+  public void historial(PluginCall call) {
+    try {
+      JSObject r = JSObject.fromJSONObject(new JSONObject(VelocimetroService.historialJSON(getContext())));
+      call.resolve(r);
+    } catch (Throwable t) {
+      call.reject("no-pudo-leer-el-historial");
+    }
+  }
+
+  // ── zonas de color + límite de exceso ──
+
+  @PluginMethod
+  public void ajustarVisual(PluginCall call) {
+    try {
+      aplicarVisual(call);
+      call.resolve();
+    } catch (Throwable t) {
+      call.reject("no-pudo-ajustar-las-zonas");
+    }
+  }
+
+  /** Aplica (si vienen en el call) las zonas y el límite de exceso. */
+  private void aplicarVisual(PluginCall call) {
+    try {
+      Double zA = call.getDouble("zonaAmarillaKm");
+      Double zR = call.getDouble("zonaRojaKm");
+      Double lim = call.getDouble("limiteExcesoKmh");
+      Boolean excesoOn = call.getBoolean("excesoActivo");
+      double amarilla = zA != null && zA > 0 ? zA : 0.0;
+      double roja = zR != null && zR > 0 ? zR : 0.0;
+      double limite = lim != null && lim > 0 ? lim : 0.0;
+      boolean on = excesoOn != null ? excesoOn : true;
+      if (amarilla > 0 || roja > 0 || limite > 0 || excesoOn != null) {
+        // valores ya guardados para los que no vengan en este call
+        android.content.SharedPreferences p = getContext().getSharedPreferences("velocimetro", android.content.Context.MODE_PRIVATE);
+        if (amarilla <= 0) amarilla = p.getFloat("zona_amarilla", 40f);
+        if (roja <= 0) roja = p.getFloat("zona_roja", 70f);
+        if (limite <= 0) limite = p.getFloat("limite_exceso", 80f);
+        VelocimetroService.ajustarVisual(getContext(), amarilla, roja, limite, on);
+      }
+    } catch (Throwable ignored) {
+      // sin zonas en el call — el servicio usa las guardadas
     }
   }
 

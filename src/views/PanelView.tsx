@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { CalendarDays, Droplets, Gauge, Play, Square, Sunrise } from 'lucide-react'
+import { CalendarDays, Droplets, Gauge, Play, Square, Sunrise, Timer, TrendingUp, Zap } from 'lucide-react'
 import { Boton } from '@/components/ui/Boton'
 import { KPI } from '@/components/ui/KPI'
 import { useToast } from '@/components/ui/Toast'
@@ -15,16 +15,16 @@ import {
   permisoEncima,
   permisoUbicacion,
 } from '@/core/natives/velocimetro'
-import { useVelocimetroWeb } from '@/core/velocimetro/useVelocimetroWeb'
-import { leer } from '@/core/storage/almacenamiento'
-import type { Ajustes, EstadoVelocimetro } from '@/types'
-import { AJUSTES_POR_DEFECTO } from '@/types'
+import { leerAjustes, useVelocimetroWeb } from '@/core/velocimetro/useVelocimetroWeb'
+import type { EstadoVelocimetro } from '@/types'
+import { ESTADO_CERO } from '@/types'
 
 // ═══════════════════════════════════════════════════════════
-// 📊 PANEL — el tablero: velocidad GRANDE al centro, km del
-// día y totales alrededor, aceite con su semáforo, y el botón
-// de encender/apagar. En nativo el estado viene del servicio
-// (polling 1s); en web, del GPS del navegador.
+// 📊 PANEL — el tablero: velocidad GRANDE al centro (con aguja
+// y zonas de color), estadísticas del día, km y totales, aceite
+// con su semáforo, y el botón de encender/apagar. En nativo el
+// estado viene del servicio (polling 1s); en web, del GPS del
+// navegador.
 // ═══════════════════════════════════════════════════════════
 
 interface Props {
@@ -36,7 +36,7 @@ export function PanelView({ irA }: Props) {
   const { mostrar } = useToast()
   const web = useVelocimetroWeb()
 
-  const ajustes = useState<Ajustes>(() => leer<Ajustes>('ajustes', AJUSTES_POR_DEFECTO))[0]
+  const ajustes = useState(() => leerAjustes())[0]
   const [estadoNativo, setEstadoNativo] = useState<EstadoVelocimetro | null>(null)
   const [faltaUbicacion, setFaltaUbicacion] = useState(false)
   const [faltaEncima, setFaltaEncima] = useState(false)
@@ -65,11 +65,7 @@ export function PanelView({ irA }: Props) {
     void permisoUbicacion().then((ok) => setFaltaUbicacion(!ok))
   }, [nativo])
 
-  const estado: EstadoVelocimetro = nativo ? (estadoNativo ?? {
-    corriendo: false, velKmh: 0, hoyKm: 0, totalKm: 0,
-    aceiteKm: 0, intervaloAceiteKm: ajustes.intervaloAceiteKm,
-    restanteKm: ajustes.intervaloAceiteKm, nivel: 'verde',
-  }) : web.estado
+  const estado: EstadoVelocimetro = nativo ? (estadoNativo ?? ESTADO_CERO) : web.estado
 
   // ── encender ──
   async function iniciar() {
@@ -84,7 +80,13 @@ export function PanelView({ irA }: Props) {
           return
         }
         setFaltaUbicacion(false)
-        await iniciarVelocimetro(ajustes.intervaloAceiteKm)
+        await iniciarVelocimetro({
+          intervaloAceiteKm: ajustes.intervaloAceiteKm,
+          zonaAmarillaKm: ajustes.zonaAmarillaKm,
+          zonaRojaKm: ajustes.zonaRojaKm,
+          limiteExcesoKmh: ajustes.limiteExcesoKmh,
+          excesoActivo: ajustes.excesoActivo,
+        })
         setFaltaEncima(!await permisoEncima())
         if (await permisoEncima()) {
           mostrar('Velocímetro encendido — la burbujita flota sobre tus apps 🏍️', 'ok', 3200)
@@ -157,6 +159,28 @@ export function PanelView({ irA }: Props) {
         />
       </div>
 
+      {/* ── estadísticas del día: punta, promedio y tiempo en marcha ── */}
+      <div className="grid grid-cols-3 gap-3">
+        <KPI
+          icono={<Zap className="h-4 w-4" />}
+          etiqueta="Punta hoy"
+          valor={<span className="numeros-tab">{Math.round(estado.velMaxHoy)}</span>}
+          detalle={estado.recordVel > 0.5 ? `récord ${Math.round(estado.recordVel)} km/h` : 'tu máxima del día'}
+        />
+        <KPI
+          icono={<TrendingUp className="h-4 w-4" />}
+          etiqueta="Promedio"
+          valor={<span className="numeros-tab">{Math.round(estado.velPromedio)}</span>}
+          detalle="en movimiento (km/h)"
+        />
+        <KPI
+          icono={<Timer className="h-4 w-4" />}
+          etiqueta="En marcha"
+          valor={<span className="numeros-tab">{formatearTiempo(estado.tiempoMovidoS)}</span>}
+          detalle="tiempo andando hoy"
+        />
+      </div>
+
       {/* aceite — semáforo en vivo */}
       <button
         onClick={() => irA('mantenimiento')}
@@ -220,6 +244,14 @@ export function PanelView({ irA }: Props) {
 
 function formatearKm(km: number): string {
   return km >= 100 ? km.toFixed(0).replace(',', '.') : km.toFixed(1)
+}
+
+/** 3725 s → "1h 02m" · 415 s → "7m" */
+function formatearTiempo(seg: number): string {
+  const s = Math.max(0, Math.round(seg))
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  return h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`
 }
 
 function fechaHoy(): string {

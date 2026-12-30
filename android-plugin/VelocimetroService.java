@@ -21,6 +21,8 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -28,6 +30,8 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 // ═══════════════════════════════════════════════════════════
 // 🏍️ VELOCÍMETRO FLOTANTE PARA MOTO — el corazón de SpeedTrack.
@@ -37,18 +41,26 @@ import android.widget.TextView;
 // Encima dibuja una BURBUJA FLOTANTE (TYPE_APPLICATION_OVERLAY,
 // igual que las burbujitas de WinTrack y PowerTrack) con:
 //
-//   • la velocidad GRANDE al centro (km/h)
+//   • la velocidad GRANDE al centro (km/h) — con COLOR POR
+//     ZONAS: cian tranqui → amarillo → rojo, configurable
 //   • km del día (se reinicia solo a medianoche) y km totales
 //   • el recordatorio de aceite con semáforo verde/amarillo/rojo
 //   • hora y fecha, chiquitas, para que no estorben
 //
-// La burbuja se ARRASTRA con el dedo y al TOCARLA se expande
-// o se achica — cero botones de más: vas en moto.
+// ⚠️ AVISO DE EXCESO: al pasar el límite configurado la burbuja
+// PARPADEA en rojo y el teléfono VIBRA una vez — te avisa sin
+// mirar la pantalla (vas en moto, no hay tiempo de leer).
+//
+// La burbuja se ARRASTRA con el dedo y al TOCARLA se expande o
+// se achica — cero botones de más.
 //
 // Matemática portada de RiderTrack v2 (Fase 3.36): doppler del
 // chip → Pitágoras entre fixes + Δt del timestamp del fix,
 // suavizado EMA; saltos de teletransporte y ruido parado no
-// cuentan kilómetros.
+// cuentan kilómetros. También lleva las ESTADÍSTICAS (punta
+// máxima del día, promedio en movimiento, tiempo en marcha,
+// récord histórico) y el HISTORIAL (km por día para el gráfico
+// semanal y registro de cada cambio de aceite).
 //
 // TODO se persiste en SharedPreferences (nada de nube): los
 // datos sobreviven cierres, matadas de proceso y reinicios.
@@ -69,6 +81,11 @@ public class VelocimetroService extends Service {
   private static final double EMA_HAVERSINE = 0.35;
   private static final double EMA_PARADO    = 0.4;
 
+  // ── colores de zona (los mismos del panel web) ──
+  private static final int COLOR_NORMAL  = Color.rgb(34, 211, 238);  // cian — acento familia
+  private static final int COLOR_AMARILLO = Color.rgb(251, 191, 36);
+  private static final int COLOR_ROJO    = Color.rgb(248, 113, 113);
+
   // ── estado vivo ──
   private LocationManager locMgr = null;
   private boolean gpsActivo = false;
@@ -82,6 +99,20 @@ public class VelocimetroService extends Service {
   private long ultimoFixRT = 0L;                    // elapsedRealtime del último fix
   private long ultimaPersistencia = 0L;
   private boolean sucio = false;
+
+  // ── zonas de color + aviso de exceso ──
+  private double zonaAmarillaKmh = 40.0;
+  private double zonaRojaKmh = 70.0;
+  private double limiteExcesoKmh = 80.0;
+  private boolean excesoActivo = true;
+  private boolean excesoNotificado = false;  // dispara UNA vibración por cruce
+  private boolean parpadeoOn = false;
+
+  // ── estadísticas ──
+  private double maxVelHoy = 0.0;
+  private double recordVel = 0.0;
+  private double sumaVelDt = 0.0;    // Σ vel·Δt — para el promedio
+  private double tiempoMovidoMs = 0.0;
 
   // ── burbuja ──
   private View burbuja = null;
@@ -99,13 +130,23 @@ public class VelocimetroService extends Service {
   private final java.text.SimpleDateFormat fmtFecha =
       new java.text.SimpleDateFormat("EEE d MMM", java.util.Locale.getDefault());
 
-  // latido de 1 s: medianoche, decaimiento de la velocidad, reloj y persistencia
+  // latido de 1 s: medianoche, decaimiento de la velocidad, reloj,
+  // parpadeo de exceso y persistencia
   private final Runnable latido = new Runnable() {
     @Override public void run() {
       try {
         chequearMedianoche();
         if (ultimoFixRT > 0L && SystemClock.elapsedRealtime() - ultimoFixRT > 4000L && velKmh > 0.3) {
           velKmh = velKmh * 0.72; // sin fixes hace rato → la velocidad muere suave
+          pintarVelocidad();
+        }
+        // ⚠️ exceso: la burbuja PARPADEA en rojo (cambia cada latido)
+        boolean enExceso = excesoActivo && velKmh >= limiteExcesoKmh;
+        if (enExceso) {
+          parpadeoOn = !parpadeoOn;
+          pintarVelocidad();
+        } else if (parpadeoOn) {
+          parpadeoOn = false;
           pintarVelocidad();
         }
         pintarHoraFecha();
@@ -218,7 +259,7 @@ public class VelocimetroService extends Service {
       velKmh = ema(velKmh, (distM / dt) * 3.6, EMA_HAVERSINE);
     }
 
-    // ── ¿el fix es contable para el odómetro? ──
+    // ── ¿el fix es contable para el odómetro y las estadísticas? ──
     boolean contable = fixPrevio != null
         && (!loc.hasAccuracy() || loc.getAccuracy() <= ACCURACY_MAX_M)
         && dt <= DT_MAX_S
@@ -229,11 +270,17 @@ public class VelocimetroService extends Service {
       totalM += distM;
       dayM += distM;
       aceiteM += distM;
+      // 📊 estadísticas en vivo
+      maxVelHoy = Math.max(maxVelHoy, velKmh);
+      recordVel = Math.max(recordVel, velKmh);
+      tiempoMovidoMs += dt * 1000.0;
+      sumaVelDt += velKmh * dt;
       sucio = true;
     }
 
     fixPrevio = loc;
     chequearMedianoche();
+    chequearExceso();
     pintarTodo();
     persistir(false);
   }
@@ -257,16 +304,47 @@ public class VelocimetroService extends Service {
         + c.get(java.util.Calendar.DAY_OF_MONTH);
   }
 
-  /** medianoche → los km del día vuelven a cero (solo, automático) */
+  /** medianoche → los km del día vuelven a cero, el día queda
+   *  anotado en el historial y las estadísticas arrancan de 0 */
   private void chequearMedianoche() {
     int hoy = selloDia(java.util.Calendar.getInstance());
     if (dayStamp == 0) { dayStamp = hoy; return; }
     if (hoy != dayStamp) {
+      registrarDia(dayStamp, dayM / 1000.0);
       dayM = 0.0;
       dayStamp = hoy;
+      maxVelHoy = 0.0;
+      sumaVelDt = 0.0;
+      tiempoMovidoMs = 0.0;
       sucio = true;
       pintarKilometros();
     }
+  }
+
+  // ── ⚠️ aviso de exceso: UNA vibración por cruce (histéresis) ──
+
+  private void chequearExceso() {
+    if (!excesoActivo || velKmh < limiteExcesoKmh) {
+      // bajó del límite (con margen) → rearma el aviso
+      if (velKmh < limiteExcesoKmh - 3.0) excesoNotificado = false;
+      return;
+    }
+    if (!excesoNotificado) {
+      excesoNotificado = true;
+      vibrar();
+    }
+  }
+
+  private void vibrar() {
+    try {
+      Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+      if (v == null) return;
+      if (Build.VERSION.SDK_INT >= 26) {
+        v.vibrate(VibrationEffect.createOneShot(350L, VibrationEffect.DEFAULT_AMPLITUDE));
+      } else {
+        v.vibrate(350L);
+      }
+    } catch (Throwable ignored) { }
   }
 
   // ═════════════════════════════════════════════════════════
@@ -394,8 +472,8 @@ public class VelocimetroService extends Service {
     fondo.setStroke(Math.round(1f * dens), Color.argb(60, 255, 255, 255));
     cont.setBackground(fondo);
 
-    // ── velocidad, GRANDE, al centro ──
-    tvVel = texto(Typeface.DEFAULT_BOLD, expandida ? 52f : 24f, Color.WHITE, Gravity.CENTER);
+    // ── velocidad, GRANDE, al centro — con color por zona ──
+    tvVel = texto(Typeface.DEFAULT_BOLD, expandida ? 52f : 24f, COLOR_NORMAL, Gravity.CENTER);
     LinearLayout.LayoutParams lpVel = new LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
     if (expandida) lpVel.topMargin = Math.round(4f * dens);
@@ -458,7 +536,6 @@ public class VelocimetroService extends Service {
 
   /** columna «valor / etiqueta» para la fila de km */
   private LinearLayout columnaKm(String etiqueta) {
-    final float dens = getResources().getDisplayMetrics().density;
     LinearLayout col = new LinearLayout(this);
     col.setOrientation(LinearLayout.VERTICAL);
     col.setGravity(Gravity.CENTER);
@@ -468,10 +545,8 @@ public class VelocimetroService extends Service {
         LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
     TextView rotulo = texto(Typeface.DEFAULT, 8f, Color.argb(150, 148, 163, 184), Gravity.CENTER);
     rotulo.setText(etiqueta);
-    LinearLayout.LayoutParams lpR = new LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-    lpR.topMargin = Math.round(1f * dens);
-    col.addView(rotulo, lpR);
+    col.addView(rotulo, new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
     if ("HOY".equals(etiqueta)) tvHoy = valor; else tvTotal = valor;
     return col;
   }
@@ -490,11 +565,26 @@ public class VelocimetroService extends Service {
 
   private void pintarTodo() { pintarVelocidad(); pintarKilometros(); pintarAceite(); pintarHoraFecha(); }
 
+  /** 🎨 color de la velocidad por zona (cian → amarillo → rojo),
+   *  y PARPADEO rojo/blanco cuando estás en exceso */
+  private int colorVelocidad() {
+    if (excesoActivo && velKmh >= limiteExcesoKmh) {
+      return parpadeoOn ? Color.WHITE : COLOR_ROJO;
+    }
+    if (velKmh >= zonaRojaKmh) return COLOR_ROJO;
+    if (velKmh >= zonaAmarillaKmh) return COLOR_AMARILLO;
+    return COLOR_NORMAL;
+  }
+
   private void pintarVelocidad() {
     final TextView v = tvVel;
     if (v == null) return;
     final int vel = (int) Math.round(Math.max(0.0, Math.min(velKmh, 999.0)));
-    hilo.post(new Runnable() { @Override public void run() { v.setText(String.valueOf(vel)); } });
+    final int color = colorVelocidad();
+    hilo.post(new Runnable() { @Override public void run() {
+      v.setText(String.valueOf(vel));
+      v.setTextColor(color);
+    } });
   }
 
   private void pintarKilometros() {
@@ -618,12 +708,29 @@ public class VelocimetroService extends Service {
       expandida = p.getBoolean("expandida", true);
       burbujaX = p.getInt("burbuja_x", -1);
       burbujaY = p.getInt("burbuja_y", -1);
+      // zonas + exceso
+      zonaAmarillaKmh = p.getFloat("zona_amarilla", 40f);
+      zonaRojaKmh = p.getFloat("zona_roja", 70f);
+      limiteExcesoKmh = p.getFloat("limite_exceso", 80f);
+      excesoActivo = p.getBoolean("exceso_on", true);
+      // estadísticas
+      maxVelHoy = p.getFloat("max_hoy", 0f);
+      recordVel = p.getFloat("record_vel", 0f);
+      sumaVelDt = p.getFloat("suma_vel_dt", 0f);
+      tiempoMovidoMs = p.getLong("tiempo_movido_ms", 0L);
+      // día
       dayStamp = p.getInt("day_stamp", 0);
       int hoy = selloDia(java.util.Calendar.getInstance());
       if (dayStamp == 0) dayStamp = hoy;
       if (dayStamp != hoy) {
-        dayM = 0.0; // el teléfono estuvo apagado días — día nuevo, km del día a cero
+        // el teléfono estuvo apagado días — el día que quedó se
+        // anota en el historial y el nuevo día arranca en cero
+        registrarDia(dayStamp, dayM / 1000.0);
+        dayM = 0.0;
         dayStamp = hoy;
+        maxVelHoy = 0.0;
+        sumaVelDt = 0.0;
+        tiempoMovidoMs = 0.0;
       }
     } catch (Throwable ignored) { }
   }
@@ -647,12 +754,88 @@ public class VelocimetroService extends Service {
         .putInt("burbuja_y", burbujaY)
         .putBoolean("expandida", expandida)
         .putFloat("intervalo_km", (float) (intervaloAceiteM / 1000.0))
+        .putFloat("zona_amarilla", (float) zonaAmarillaKmh)
+        .putFloat("zona_roja", (float) zonaRojaKmh)
+        .putFloat("limite_exceso", (float) limiteExcesoKmh)
+        .putBoolean("exceso_on", excesoActivo)
+        .putFloat("max_hoy", (float) maxVelHoy)
+        .putFloat("record_vel", (float) recordVel)
+        .putFloat("suma_vel_dt", (float) sumaVelDt)
+        .putLong("tiempo_movido_ms", Math.round(tiempoMovidoMs))
         .apply();
     } catch (Throwable ignored) { }
   }
 
   private void guardarActivo(boolean activo) {
     try { prefs().edit().putBoolean("activo", activo).apply(); } catch (Throwable ignored) { }
+  }
+
+  // ═════════════════════════════════════════════════════════
+  // HISTORIAL — días para el gráfico semanal + cambios de aceite
+  // ═════════════════════════════════════════════════════════
+
+  /** Registra (o reemplaza) el km de un día — sello yyyyMMdd. */
+  private static void registrarDiaEn(SharedPreferences p, int d, double km) {
+    try {
+      JSONArray arr = new JSONArray(p.getString("hist_dias", "[]"));
+      JSONArray out = new JSONArray();
+      boolean puesto = false;
+      for (int i = 0; i < arr.length(); i++) {
+        JSONObject o = arr.getJSONObject(i);
+        if (o.optInt("d") == d) {
+          out.put(new JSONObject().put("d", d).put("km", redondear(km)));
+          puesto = true;
+        } else {
+          out.put(o);
+        }
+      }
+      if (!puesto) out.put(new JSONObject().put("d", d).put("km", redondear(km)));
+      while (out.length() > 14) out.remove(0);
+      p.edit().putString("hist_dias", out.toString()).apply();
+    } catch (Throwable ignored) { }
+  }
+
+  private void registrarDia(int d, double km) {
+    registrarDiaEn(prefs(), d, km);
+  }
+
+  /** Registra un cambio de aceite con el km total de la moto. */
+  private static void registrarCambioAceite(Context ctx) {
+    try {
+      SharedPreferences p = ctx.getSharedPreferences("velocimetro", Context.MODE_PRIVATE);
+      double totalKm = (instancia != null ? instancia.totalM : p.getLong("total_cm", 0L) / 100.0) / 1000.0;
+      JSONArray arr = new JSONArray(p.getString("hist_aceite", "[]"));
+      arr.put(new JSONObject().put("t", System.currentTimeMillis()).put("km", redondear(totalKm)));
+      while (arr.length() > 30) arr.remove(0);
+      p.edit().putString("hist_aceite", arr.toString()).apply();
+    } catch (Throwable ignored) { }
+  }
+
+  /** Historial para el gráfico semanal + lista de cambios. */
+  public static String historialJSON(Context ctx) {
+    SharedPreferences p = ctx.getSharedPreferences("velocimetro", Context.MODE_PRIVATE);
+    try {
+      JSONArray dias = new JSONArray(p.getString("hist_dias", "[]"));
+      // el día de HOY se agrega en vivo (la barra de hoy se ve mover)
+      double hoyKm = (instancia != null ? instancia.dayM : p.getLong("day_cm", 0L) / 100.0) / 1000.0;
+      int hoyD = instancia != null ? instancia.dayStamp : selloDia(java.util.Calendar.getInstance());
+      JSONArray out = new JSONArray();
+      boolean puesto = false;
+      for (int i = 0; i < dias.length(); i++) {
+        JSONObject o = dias.getJSONObject(i);
+        if (o.optInt("d") == hoyD) {
+          out.put(new JSONObject().put("d", hoyD).put("km", redondear(hoyKm)));
+          puesto = true;
+        } else {
+          out.put(o);
+        }
+      }
+      if (!puesto) out.put(new JSONObject().put("d", hoyD).put("km", redondear(hoyKm)));
+      JSONArray aceite = new JSONArray(p.getString("hist_aceite", "[]"));
+      return "{\"dias\":" + out.toString() + ",\"aceite\":" + aceite.toString() + "}";
+    } catch (Throwable t) {
+      return "{\"dias\":[],\"aceite\":[]}";
+    }
   }
 
   // ═════════════════════════════════════════════════════════
@@ -671,6 +854,16 @@ public class VelocimetroService extends Service {
     if (intervalo <= 0) intervalo = 2000.0;
     double falta = intervalo - aceite / 1000.0;
     String nivel = falta <= 0 ? "rojo" : (falta <= intervalo * 0.2 ? "amarillo" : "verde");
+    // estadísticas (si el servicio corre, en vivo; si no, lo guardado)
+    double maxHoy = s != null ? s.maxVelHoy : p.getFloat("max_hoy", 0f);
+    double record = s != null ? s.recordVel : p.getFloat("record_vel", 0f);
+    double tMovMs = s != null ? s.tiempoMovidoMs : (double) p.getLong("tiempo_movido_ms", 0L);
+    double suma = s != null ? s.sumaVelDt : (double) p.getFloat("suma_vel_dt", 0f);
+    double promedio = tMovMs > 2000.0 ? suma / (tMovMs / 1000.0) : 0.0;
+    double zA = p.getFloat("zona_amarilla", 40f);
+    double zR = p.getFloat("zona_roja", 70f);
+    double lim = p.getFloat("limite_exceso", 80f);
+    boolean excesoOn = p.getBoolean("exceso_on", true);
     return "{\"corriendo\":" + (s != null)
         + ",\"velKmh\":" + redondear(vel)
         + ",\"hoyKm\":" + redondear(hoy / 1000.0)
@@ -678,7 +871,16 @@ public class VelocimetroService extends Service {
         + ",\"aceiteKm\":" + redondear(aceite / 1000.0)
         + ",\"intervaloAceiteKm\":" + redondear(intervalo)
         + ",\"restanteKm\":" + redondear(falta)
-        + ",\"nivel\":\"" + nivel + "\"}";
+        + ",\"nivel\":\"" + nivel + "\""
+        + ",\"velMaxHoy\":" + redondear(maxHoy)
+        + ",\"recordVel\":" + redondear(record)
+        + ",\"velPromedio\":" + redondear(promedio)
+        + ",\"tiempoMovidoS\":" + redondear(tMovMs / 1000.0)
+        + ",\"zonaAmarillaKm\":" + redondear(zA)
+        + ",\"zonaRojaKm\":" + redondear(zR)
+        + ",\"limiteExcesoKmh\":" + redondear(lim)
+        + ",\"excesoActivo\":" + excesoOn
+        + "}";
   }
 
   private static double redondear(double v) { return Math.round(v * 10.0) / 10.0; }
@@ -697,9 +899,31 @@ public class VelocimetroService extends Service {
     } catch (Throwable ignored) { }
   }
 
-  /** reinicia el contador de aceite (ya hice el cambio) */
+  /** 🎨 cambia zonas de color + límite de exceso — en vivo */
+  public static void ajustarVisual(Context ctx, double amarilla, double roja, double limite, boolean excesoOn) {
+    try {
+      SharedPreferences p = ctx.getSharedPreferences("velocimetro", Context.MODE_PRIVATE);
+      SharedPreferences.Editor e = p.edit();
+      if (amarilla > 0) e.putFloat("zona_amarilla", (float) amarilla);
+      if (roja > amarilla) e.putFloat("zona_roja", (float) roja);
+      if (limite > roja) e.putFloat("limite_exceso", (float) limite);
+      e.putBoolean("exceso_on", excesoOn);
+      e.apply();
+      if (instancia != null) {
+        if (amarilla > 0) instancia.zonaAmarillaKmh = amarilla;
+        if (roja > amarilla) instancia.zonaRojaKmh = roja;
+        if (limite > roja) instancia.limiteExcesoKmh = limite;
+        instancia.excesoActivo = excesoOn;
+        instancia.sucio = true;
+        instancia.pintarVelocidad();
+      }
+    } catch (Throwable ignored) { }
+  }
+
+  /** reinicia el contador de aceite (ya hice el cambio) + lo anota */
   public static void reiniciarMantenimiento(Context ctx) {
     try {
+      registrarCambioAceite(ctx);
       ctx.getSharedPreferences("velocimetro", Context.MODE_PRIVATE)
           .edit().putLong("aceite_cm", 0L).apply();
       if (instancia != null) {

@@ -136,3 +136,23 @@ export function nivelMantenimiento(desdeCambioKm: number, intervaloKm: number): 
 export function selloDia(d = new Date()): number {
   return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate()
 }
+
+// ───────────────────────────────────────────────────────────
+// 🎨 ZONAS DE COLOR POR VELOCIDAD — el aro y el número del
+// velocímetro van cambiando de color mientras acelerás
+// (cian tranqui → amarillo → rojo), y el aviso de exceso
+// parpadea pasando el límite.
+// ───────────────────────────────────────────────────────────
+
+/** Zona de color de una velocidad: normal (cian) / amarilla / roja. */
+export function zonaVelocidad(velKmh: number, amarillaKm: number, rojaKm: number): 'normal' | 'amarilla' | 'roja' {
+  if (velKmh >= rojaKm) return 'roja'
+  if (velKmh >= amarillaKm) return 'amarilla'
+  return 'normal'
+}
+
+/** ¿Pasó el límite de exceso (con histéresis para no re-avisar)? */
+export function enExceso(velKmh: number, limiteKmh: number): boolean {
+  return velKmh >= limiteKmh
+}
+
