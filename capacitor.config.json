@@ -1,0 +1,23 @@
+{
+  "appId": "com.ridertrack.speedtrack",
+  "appName": "SpeedTrack",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": true
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 900,
+      "launchAutoHide": true,
+      "backgroundColor": "#0c0f11",
+      "androidSplashResourceName": "splash",
+      "showSpinner": false
+    }
+  }
+}

@@ -1,0 +1,245 @@
+name: Build SpeedTrack APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      # El runner ubuntu-latest YA trae el Android SDK completo
+      # preinstalado; instalamos defensivamente lo que necesita
+      # Capacitor 6 (compileSdk 34) — mismo fix que WinTrack.
+      - name: Setup Android SDK (preinstalado en el runner)
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager 2>/dev/null | head -1)"
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          yes | "$SDKMANAGER" --install "platforms;android-34" "build-tools;34.0.0" "platform-tools" > /dev/null 2>&1 \
+            || echo "⚠️ sdkmanager install falló — confiando en componentes preinstalados"
+          echo "✅ Plataformas:" && ls "$ANDROID_HOME/platforms" 2>/dev/null || true
+
+      - name: Install dependencies
+        run: npm install
+
+      # 🏷️ EL AVISO IN-APP DE ACTUALIZACIÓN necesita saber qué
+      # build ES este: estampamos el número de ejecución en
+      # src/version.ts (APP_BUILD) para que la app lo compare
+      # contra el último release ("build-N") de GitHub.
+      - name: Stamp build number
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          cat > src/version.ts <<EOF
+          // CI stamp — no editar a mano (build-apk.yml lo sobreescribe)
+          export const APP_VERSION = '$VERSION'
+          export const APP_BUILD = ${{ github.run_number }}
+          EOF
+          cat src/version.ts
+
+      - name: Build React App
+        run: npm run build
+
+      - name: Add Android platform
+        run: |
+          if [ ! -d android ]; then
+            npx cap add android
+          else
+            echo "ℹ️ android/ ya existe — saltando cap add"
+          fi
+
+      - name: Copy web assets to Android
+        run: npx cap copy android
+
+      - name: Sync Capacitor plugins
+        run: npx cap sync android
+
+      # ═══════════════════════════════════════════════════════
+      # 🏍️ EL MOTOR NATIVO — el velocímetro NO vive en la WebView:
+      # es un servicio Java con GPS en primer plano + la burbuja
+      # flotante (TYPE_APPLICATION_OVERLAY). Los .java viven en
+      # android-plugin/ y acá se copian ENCIMA del proyecto
+      # Capacitor generado, reemplazando el MainActivity.kt.
+      # (Mismo mecanismo del VigilanteService de PowerTrack, pero
+      # con las fuentes en el repo — más fáciles de editar.)
+      # ═══════════════════════════════════════════════════════
+      - name: Install native speedometer (service + plugin + boot receiver)
+        run: |
+          JAVA_DIR="android/app/src/main/java/com/ridertrack/speedtrack"
+          mkdir -p "$JAVA_DIR"
+          cp android-plugin/VelocimetroService.java "$JAVA_DIR/"
+          cp android-plugin/VelocimetroPlugin.java   "$JAVA_DIR/"
+          cp android-plugin/ArranqueReceiver.java    "$JAVA_DIR/"
+          rm -f "$JAVA_DIR/MainActivity.kt"
+          cp android-plugin/MainActivity.java "$JAVA_DIR/"
+          echo "✅ Motor nativo instalado:" && ls "$JAVA_DIR"
+
+      # 🎨 ÍCONO + SPLASH: android-icons/ se copia ENCIMA del res/
+      # generado (patrón RiderTrack/PlantTrack). Sin la carpeta,
+      # sale el ícono default de Capacitor.
+      - name: Apply launcher icon + splash (si existe android-icons/)
+        run: |
+          if [ -d android-icons ]; then
+            rm -rf android/app/src/main/res/drawable-port-hdpi \
+                   android/app/src/main/res/drawable-port-mdpi \
+                   android/app/src/main/res/drawable-port-xhdpi \
+                   android/app/src/main/res/drawable-port-xxhdpi \
+                   android/app/src/main/res/drawable-port-xxxhdpi \
+                   android/app/src/main/res/drawable-land-hdpi \
+                   android/app/src/main/res/drawable-land-mdpi \
+                   android/app/src/main/res/drawable-land-xhdpi \
+                   android/app/src/main/res/drawable-land-xxhdpi \
+                   android/app/src/main/res/drawable-land-xxxhdpi
+            rm -f android/app/src/main/res/drawable/ic_launcher_background.xml \
+                  android/app/src/main/res/drawable-v24/ic_launcher_foreground.xml
+            rmdir android/app/src/main/res/drawable-v24 2>/dev/null || true
+            cp -r android-icons/. android/app/src/main/res/
+            echo "✅ Ícono personalizado aplicado"
+          else
+            echo "⚠️ android-icons/ no existe — APK con ícono default de Capacitor"
+          fi
+
+      # 🏷️ Nombre visible + versión: versionCode por MINUTOS desde
+      # epoch (monotónico, sin colisiones, cabe en 32 bits) y
+      # versionName desde package.json.
+      - name: Configure app strings + version
+        run: |
+          mkdir -p android/app/src/main/res/values
+          echo '<?xml version="1.0" encoding="utf-8"?><resources><string name="app_name">SpeedTrack</string><string name="title_activity_main">SpeedTrack</string><string name="package_name">com.ridertrack.speedtrack</string><string name="custom_url_scheme">com.ridertrack.speedtrack</string></resources>' > android/app/src/main/res/values/strings.xml
+          VERSION=$(node -p "require('./package.json').version")
+          VERSION_CODE=$(( $(date -u +%s) / 60 ))
+          sed -i "s/versionCode 1$/versionCode $VERSION_CODE/; s/versionName \"1.0\"/versionName \"$VERSION\"/" android/app/build.gradle
+          echo "✅ versionName $VERSION / versionCode $VERSION_CODE"
+
+      # 🔐 PERMISOS + SERVICIO + RECEIVER en el manifest:
+      #  • SYSTEM_ALERT_WINDOW → la burbuja sobre otras apps
+      #  • FOREGROUND_SERVICE_LOCATION + servicio type=location
+      #    → el GPS sigue con pantalla apagada (Android 14+)
+      #  • ACCESS_FINE_LOCATION → el GPS
+      #  • RECEIVE_BOOT_COMPLETED → re-encendido tras reinicio
+      - name: Update AndroidManifest (permisos + servicio + arranque)
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />\n    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.VIBRATE" />\n    <service android:name="com.ridertrack.speedtrack.VelocimetroService" android:exported="false" android:foregroundServiceType="location" />\n    <receiver android:name="com.ridertrack.speedtrack.ArranqueReceiver" android:exported="true">\n      <intent-filter>\n        <action android:name="android.intent.action.BOOT_COMPLETED" />\n      </intent-filter>\n    </receiver>\n    <application|' "$MANIFEST"
+          echo "✅ Permisos en el manifest:" && grep -c "uses-permission" "$MANIFEST"
+
+      - name: Set Gradle permissions
+        run: chmod +x android/gradlew
+
+      - name: Build Release APK
+        working-directory: android
+        run: ./gradlew assembleRelease --no-daemon
+
+      # 🔑 KEYSTORE ESTABLE de la familia — prioridad: repo
+      # (signing/) > Secrets > temporal. Mientras exista
+      # signing/trackstack.keystore.b64 SIEMPRE gana, para que
+      # toda build se instale encima de la anterior (Android
+      # exige misma firma para actualizar). Ver signing/README.md.
+      - name: Restore signing keystore (estable)
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_ALIAS_IN: ${{ secrets.KEY_ALIAS }}
+          KS_PASS_IN: ${{ secrets.KEYSTORE_PASSWORD }}
+          KS_KEY_IN: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -f signing/trackstack.keystore.b64 ]; then
+            echo "✅ Keystore ESTABLE de signing/ — firma de la familia Track"
+            base64 -d signing/trackstack.keystore.b64 > release.keystore
+            printf '%s\n' "KS_ALIAS=trackstack" "KS_PASS=trackstack123" "KEY_PASS=trackstack123" >> "$GITHUB_ENV"
+          elif [ -n "$KS_B64" ] && [ -n "$KS_PASS_IN" ] && [ -n "$KS_ALIAS_IN" ]; then
+            echo "⚠️ signing/ no existe — usando keystore de Secrets (alias $KS_ALIAS_IN)"
+            echo "$KS_B64" | base64 -d > release.keystore
+            printf '%s\n' "KS_ALIAS=$KS_ALIAS_IN" "KS_PASS=$KS_PASS_IN" "KEY_PASS=${KS_KEY_IN:-$KS_PASS_IN}" >> "$GITHUB_ENV"
+          else
+            echo "🆕 Sin keystore — generando uno TEMPORERO (la APK NO actualizará sobre instalaciones previas)"
+            keytool -genkeypair \
+              -keystore release.keystore \
+              -alias speedtrack-temp \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass spdttemp123 \
+              -keypass spdttemp123 \
+              -dname "CN=SpeedTrack Temp, OU=Dev, O=RiderTrack, L=Lima, ST=Lima, C=PE"
+            printf '%s\n' "KS_ALIAS=speedtrack-temp" "KS_PASS=spdttemp123" "KEY_PASS=spdttemp123" >> "$GITHUB_ENV"
+          fi
+          echo "Huella SHA256 de la firma de ESTA build:"
+          keytool -list -v -keystore release.keystore -storepass "$KS_PASS" 2>/dev/null | grep -E "SHA256|Alias name" | head -3
+
+      - name: Zipalign APK
+        run: |
+          ZIPALIGN=$(find $ANDROID_SDK_ROOT -name "zipalign" | head -1)
+          $ZIPALIGN -v -p 4 android/app/build/outputs/apk/release/app-release-unsigned.apk SpeedTrack-aligned.apk
+
+      - name: Sign APK
+        run: |
+          APKSIGNER=$(find $ANDROID_SDK_ROOT -name "apksigner" | head -1)
+          $APKSIGNER sign --ks release.keystore --ks-key-alias "$KS_ALIAS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" --out SpeedTrack.apk SpeedTrack-aligned.apk
+          echo "✅ APK firmado — certificado:"
+          $APKSIGNER verify --print-certs SpeedTrack.apk | head -4
+
+      - name: Upload signed APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpeedTrack-APK
+          path: SpeedTrack.apk
+          retention-days: 30
+
+      # 🔗 LINK DIRECTO: el artifact de Actions exige login — así
+      # que el APK firmado también se publica como GitHub Release
+      # (descarga pública, sin autenticación). URL estable:
+      #   https://github.com/RiderTrack/speedtrack/releases/latest/download/SpeedTrack.apk
+      # El tag "build-N" (N = run_number) es el que el AVISO
+      # IN-APP compara con APP_BUILD — no lo cambies de formato.
+      - name: Publish APK to GitHub Releases (link directo)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" SpeedTrack.apk --clobber
+          else
+            gh release create "$TAG" SpeedTrack.apk \
+              --title "SpeedTrack APK build ${{ github.run_number }}" \
+              --notes "Velocímetro flotante para moto 🏍️ — burbuja sobre otras apps, GPS en primer plano, km del día/totales y recordatorio de aceite. APK firmado con la clave estable de la familia (\`signing/\`) — se instala encima de la versión anterior sin desinstalar." \
+              --latest
+          fi
+
+      # 🌐 GitHub Pages: publica el build web en docs/ — se puede
+      # probar el panel desde el navegador del celular sin APK.
+      - name: Publish web build to GitHub Pages (docs/)
+        run: |
+          rm -rf docs
+          cp -r dist docs
+          touch docs/.nojekyll
+
+      - name: Commit docs (web version)
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "🌐 deploy: web build a docs/ (GitHub Pages)"
+          file_pattern: docs/

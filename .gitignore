@@ -1,0 +1,8 @@
+node_modules/
+dist/
+android/
+release.keystore
+*.apk
+*-aligned.apk
+.DS_Store
+*.local
