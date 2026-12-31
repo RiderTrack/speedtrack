@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react'
-import { Info, Palette, RefreshCw, Save, Smartphone, TriangleAlert, Upload } from 'lucide-react'
+import { Gauge, Info, Palette, RefreshCw, Save, Smartphone, TriangleAlert, Upload } from 'lucide-react'
 import { Boton } from '@/components/ui/Boton'
 import { useToast } from '@/components/ui/Toast'
 import { esNativo, vibrar } from '@/core/natives/plataforma'
@@ -20,6 +20,15 @@ import type { Ajustes } from '@/types'
 const OPCIONES_AMARILLA = [30, 40, 50]
 const OPCIONES_ROJA = [60, 70, 80]
 const OPCIONES_LIMITE = [70, 80, 90, 100]
+
+/** Colores de acento de la app — el cian es el de la familia */
+const ACENTOS: Array<{ hex: string; nombre: string }> = [
+  { hex: '#22d3ee', nombre: 'Cian' },
+  { hex: '#4ade80', nombre: 'Verde' },
+  { hex: '#fb923c', nombre: 'Naranja' },
+  { hex: '#a78bfa', nombre: 'Violeta' },
+  { hex: '#f472b6', nombre: 'Rosa' },
+]
 
 export function AjustesView() {
   const { mostrar } = useToast()
@@ -55,6 +64,19 @@ export function AjustesView() {
       })
     }
     mostrar('Guardado — el color cambia al toque', 'ok', 1400)
+  }
+
+  // ── cambiar el color de acento de TODA la app (en vivo) ──
+  async function fijarAcento(hex: string) {
+    vibrar('ligera')
+    const nuevos: Ajustes = { ...ajustes, acento: hex }
+    setAjustes(nuevos)
+    guardar('ajustes', nuevos)
+    document.documentElement.style.setProperty('--ts-acento', hex)
+    window.dispatchEvent(new CustomEvent('st-acento-cambiado'))
+    if (nativo) {
+      await ajustarVisual({ acento: hex })
+    }
   }
 
   // ── buscar actualización a mano (igual que RiderTrack v2):
@@ -101,10 +123,45 @@ export function AjustesView() {
         </div>
       </section>
 
-      {/* ── zonas de color por velocidad ── */}
+      {/* ── color de acento de la app ── */}
       <section className="rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
         <div className="flex items-center gap-2 text-neutral-500 dark:text-neutral-400">
           <Palette className="h-4 w-4" />
+          <h2 className="text-[11px] font-semibold uppercase tracking-wide">Color de la app</h2>
+        </div>
+        <p className="mt-1 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+          Cambia al toque el color del velocímetro, la burbuja y toda la app. El cian es el de la familia Track.
+        </p>
+        <div className="mt-3 flex flex-wrap gap-3">
+          {ACENTOS.map((c) => (
+            <button
+              key={c.hex}
+              onClick={() => void fijarAcento(c.hex)}
+              title={c.nombre}
+              aria-label={`Acento ${c.nombre}`}
+              className={`flex h-11 w-11 items-center justify-center rounded-full transition-all active:scale-90 ${
+                ajustes.acento === c.hex ? 'ring-2 ring-offset-2 ring-offset-white dark:ring-offset-neutral-900' : 'hover:scale-105'
+              }`}
+              style={{
+                backgroundColor: c.hex,
+                boxShadow: ajustes.acento === c.hex ? `0 0 14px ${c.hex}88` : undefined,
+                ...(ajustes.acento === c.hex ? { outline: 'none' } : {}),
+              }}
+            >
+              {ajustes.acento === c.hex && (
+                <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="#0c0f11" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M20 6 9 17l-5-5" />
+                </svg>
+              )}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* ── zonas de color por velocidad ── */}
+      <section className="rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
+        <div className="flex items-center gap-2 text-neutral-500 dark:text-neutral-400">
+          <Gauge className="h-4 w-4" />
           <h2 className="text-[11px] font-semibold uppercase tracking-wide">Colores por velocidad</h2>
         </div>
         <p className="mt-1 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">

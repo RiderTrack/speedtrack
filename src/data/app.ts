@@ -22,7 +22,7 @@ export interface IdentidadApp {
 export const APP: IdentidadApp = {
   nombre: 'SpeedTrack',
   id: 'com.ridertrack.speedtrack',
-  version: '1.1.0',
+  version: '1.2.0',
   prefijoClaves: 'speedtrack',
   acento: '#22d3ee',
   descripcion:

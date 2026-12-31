@@ -86,6 +86,7 @@ export function PanelView({ irA }: Props) {
           zonaRojaKm: ajustes.zonaRojaKm,
           limiteExcesoKmh: ajustes.limiteExcesoKmh,
           excesoActivo: ajustes.excesoActivo,
+          acento: ajustes.acento,
         })
         setFaltaEncima(!await permisoEncima())
         if (await permisoEncima()) {

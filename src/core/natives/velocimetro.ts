@@ -31,6 +31,8 @@ interface OpcionesVisual {
   zonaRojaKm?: number
   limiteExcesoKmh?: number
   excesoActivo?: boolean
+  /** color de acento en hex (#22d3ee) — pinta burbuja y zonas */
+  acento?: string
 }
 
 interface VelocimetroTrackPlugin {

@@ -39,6 +39,8 @@ export interface Ajustes {
   limiteExcesoKmh: number
   /** ¿El aviso de exceso está activo? */
   excesoActivo: boolean
+  /** Color de acento de la app en hex (default cian de la familia) */
+  acento: string
 }
 
 export const AJUSTES_POR_DEFECTO: Ajustes = {
@@ -47,6 +49,7 @@ export const AJUSTES_POR_DEFECTO: Ajustes = {
   zonaRojaKm: 70,
   limiteExcesoKmh: 80,
   excesoActivo: true,
+  acento: '#22d3ee',
 }
 
 /** Estado vivo del velocímetro — lo devuelve el plugin nativo

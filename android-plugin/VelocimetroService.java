@@ -82,9 +82,11 @@ public class VelocimetroService extends Service {
   private static final double EMA_PARADO    = 0.4;
 
   // ── colores de zona (los mismos del panel web) ──
-  private static final int COLOR_NORMAL  = Color.rgb(34, 211, 238);  // cian — acento familia
   private static final int COLOR_AMARILLO = Color.rgb(251, 191, 36);
   private static final int COLOR_ROJO    = Color.rgb(248, 113, 113);
+  /** acento de la app (default: cian de la familia) — se puede
+   *  cambiar desde Ajustes y llega acá por el plugin */
+  private int acentoColor = Color.rgb(34, 211, 238);
 
   // ── estado vivo ──
   private LocationManager locMgr = null;
@@ -108,6 +110,11 @@ public class VelocimetroService extends Service {
   private boolean excesoNotificado = false;  // dispara UNA vibración por cruce
   private boolean parpadeoOn = false;
 
+  // ── celebración de récord (una por andada) ──
+  private double recordArranque = 0.0;        // récord histórico al encender
+  private boolean celebrado = false;          // ¿ya festejó esta andada?
+  private long celebracionHastaRT = 0L;       // parpadeo de festejo hasta cuándo
+
   // ── estadísticas ──
   private double maxVelHoy = 0.0;
   private double recordVel = 0.0;
@@ -118,9 +125,13 @@ public class VelocimetroService extends Service {
   private View burbuja = null;
   private boolean expandida = true;
   private int burbujaX = -1, burbujaY = -1;
-  private TextView tvVel = null, tvHoy = null, tvTotal = null,
+  private DigitoLCD lcdVel = null;              // el número es un LCD de 7 segmentos
+  private TextView tvHoy = null, tvTotal = null,
       tvAceite = null, tvHora = null, tvFecha = null;
-  private View barra = null;
+  private View barra = null;                    // barra del aceite (expandida)
+  private View barraLleno = null;               // barrita de velocidad (cápsula)
+  private int barraLlenoMaxPx = 0;
+  private GradientDrawable fondoBurbuja = null; // vidrio oscuro + borde vivo
 
   private static volatile VelocimetroService instancia = null;
 
@@ -142,7 +153,9 @@ public class VelocimetroService extends Service {
         }
         // ⚠️ exceso: la burbuja PARPADEA en rojo (cambia cada latido)
         boolean enExceso = excesoActivo && velKmh >= limiteExcesoKmh;
-        if (enExceso) {
+        // 🎉 récord batido: destello de festejo (blanco/acento)
+        boolean festejando = SystemClock.elapsedRealtime() < celebracionHastaRT;
+        if (enExceso || festejando) {
           parpadeoOn = !parpadeoOn;
           pintarVelocidad();
         } else if (parpadeoOn) {
@@ -281,8 +294,32 @@ public class VelocimetroService extends Service {
     fixPrevio = loc;
     chequearMedianoche();
     chequearExceso();
+    chequearRecord();
     pintarTodo();
     persistir(false);
+  }
+
+  /** 🎉 batiste tu récord histórico → doble vibración + destello */
+  private void chequearRecord() {
+    if (celebrado) return;
+    if (recordArranque > 10.0 && recordVel > recordArranque + 1.0) {
+      celebrado = true;
+      celebracionHastaRT = SystemClock.elapsedRealtime() + 1500L;
+      vibrarDoble();
+    }
+  }
+
+  /** vibración de festejo: dos toques seguidos */
+  private void vibrarDoble() {
+    try {
+      Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+      if (v == null) return;
+      if (Build.VERSION.SDK_INT >= 26) {
+        v.vibrate(VibrationEffect.createWaveform(new long[]{0, 140, 110, 140}, -1));
+      } else {
+        v.vibrate(new long[]{0, 140, 110, 140}, -1);
+      }
+    } catch (Throwable ignored) { }
   }
 
   /** Metros entre dos fixes — Pitágoras CORRECTO (aprox local) */
@@ -363,6 +400,7 @@ public class VelocimetroService extends Service {
       montarToque(wm, vista, lp);
       wm.addView(vista, lp);
       burbuja = vista;
+      entrarAnimado(vista); // aparece creciendo suave
       pintarTodo();
     } catch (Throwable ignored) { }
   }
@@ -374,16 +412,18 @@ public class VelocimetroService extends Service {
       if (wm != null) wm.removeView(burbuja);
     } catch (Throwable ignored) { }
     burbuja = null;
-    tvVel = null; tvHoy = null; tvTotal = null;
+    lcdVel = null; tvHoy = null; tvTotal = null;
     tvAceite = null; tvHora = null; tvFecha = null;
-    barra = null;
+    barra = null; barraLleno = null; barraLlenoMaxPx = 0;
+    fondoBurbuja = null;
   }
 
   private WindowManager.LayoutParams layoutParamsPara(View vista) {
     final android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
     final float dens = dm.density;
-    int ancho = expandida ? Math.round(232f * dens) : Math.round(76f * dens);
-    int alto = expandida ? WindowManager.LayoutParams.WRAP_CONTENT : Math.round(76f * dens);
+    // expandida: tarjeta grande · achicada: cápsula horizontal
+    int ancho = expandida ? Math.round(232f * dens) : Math.round(124f * dens);
+    int alto = expandida ? WindowManager.LayoutParams.WRAP_CONTENT : Math.round(52f * dens);
     final WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
         ancho, alto,
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -435,7 +475,8 @@ public class VelocimetroService extends Service {
     });
   }
 
-  /** tap → se expande/achica (se re-crea la vista conservando posición) */
+  /** tap → se expande/achica (se re-crea la vista conservando
+   *  posición, con animación de escala) */
   private void alternarTamano() {
     expandida = !expandida;
     sucio = true;
@@ -443,53 +484,117 @@ public class VelocimetroService extends Service {
       WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
       if (wm == null || burbuja == null) return;
       wm.removeView(burbuja);
-      tvVel = null; tvHoy = null; tvTotal = null;
+      lcdVel = null; tvHoy = null; tvTotal = null;
       tvAceite = null; tvHora = null; tvFecha = null;
-      barra = null;
+      barra = null; barraLleno = null; barraLlenoMaxPx = 0;
+      fondoBurbuja = null;
       LinearLayout vista = construirVista();
       final WindowManager.LayoutParams lp = layoutParamsPara(vista);
       montarToque(wm, vista, lp);
       wm.addView(vista, lp);
       burbuja = vista;
+      entrarAnimado(vista);
       pintarTodo();
     } catch (Throwable ignored) { }
   }
 
   // ── construcción de la vista (programática, sin XML) ──
 
+  /** ¿es de noche? (para atenuar el vidrio y no cegar) */
+  private static boolean esNoche() {
+    int h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+    return h >= 20 || h < 7;
+  }
+
+  /** VIDRIO OSCURO: degradado sutil (más claro arriba) + borde
+   *  iluminado del color de la zona — de noche se atenúa solo */
+  private GradientDrawable fondoVidrio(float dens) {
+    GradientDrawable fondo = new GradientDrawable();
+    fondo.setShape(GradientDrawable.RECTANGLE);
+    fondo.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
+    fondo.setColors(esNoche()
+        ? new int[]{0xE60B0E12, 0xD9080B0E}   // 🌙 noche: más apagado
+        : new int[]{0xF3171F29, 0xEA0B0E12}); // ☀️ día: más contraste
+    if (expandida) {
+      fondo.setCornerRadius(20f * dens);
+      fondo.setStroke(Math.round(1.2f * dens), (acentoColor & 0x00FFFFFF) | 0x59000000);
+    } else {
+      // cápsula: redondeada de punta a punta
+      fondo.setCornerRadius(99f * dens);
+      fondo.setStroke(Math.round(1.2f * dens), (acentoColor & 0x00FFFFFF) | 0x59000000);
+    }
+    return fondo;
+  }
+
+  /** entrada animada: crece suave (160ms) al aparecer o cambiar tamaño */
+  private void entrarAnimado(View v) {
+    try {
+      v.setScaleX(0.75f);
+      v.setScaleY(0.75f);
+      v.setAlpha(0.35f);
+      v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(170L).start();
+    } catch (Throwable ignored) { }
+  }
+
   private LinearLayout construirVista() {
     final float dens = getResources().getDisplayMetrics().density;
     LinearLayout cont = new LinearLayout(this);
     cont.setOrientation(LinearLayout.VERTICAL);
-    int pad = expandida ? Math.round(14f * dens) : Math.round(4f * dens);
+
+    fondoBurbuja = fondoVidrio(dens);
+    cont.setBackground(fondoBurbuja);
+
+    if (!expandida) {
+      // ═══ CÁPSULA: número LCD + barrita que se llena ═══
+      int anchoCelda = Math.round(64f * dens);
+      int alto = Math.round(50f * dens);
+      cont.setGravity(Gravity.CENTER);
+      int pad = Math.round(6f * dens);
+      cont.setPadding(pad, pad, pad, pad);
+
+      lcdVel = new DigitoLCD(this);
+      LinearLayout.LayoutParams lpLcd = new LinearLayout.LayoutParams(anchoCelda, Math.round(30f * dens));
+      cont.addView(lcdVel, lpLcd);
+
+      // barrita: fondo tenue + lleno (el ancho se actualiza en pintarVelocidad)
+      android.widget.FrameLayout caja = new android.widget.FrameLayout(this);
+      LinearLayout.LayoutParams lpCaja = new LinearLayout.LayoutParams(
+          LinearLayout.LayoutParams.MATCH_PARENT, Math.round(4f * dens));
+      lpCaja.topMargin = Math.round(4f * dens);
+      View fondoBarra = new View(this);
+      GradientDrawable fdb = new GradientDrawable();
+      fdb.setCornerRadius(2f * dens);
+      fdb.setColor(Color.argb(45, 255, 255, 255));
+      fondoBarra.setBackground(fdb);
+      caja.addView(fondoBarra, new android.widget.FrameLayout.LayoutParams(
+          android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+          android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+      barraLleno = new View(this);
+      barraLlenoMaxPx = Math.round(108f * dens); // ancho útil de la cápsula
+      caja.addView(barraLleno, new android.widget.FrameLayout.LayoutParams(0,
+          android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+      cont.addView(caja, lpCaja);
+      return cont;
+    }
+
+    // ═══ BURBUJA GRANDE: LCD + km + aceite + hora ═══
+    int pad = Math.round(14f * dens);
     cont.setPadding(pad, pad, pad, pad);
 
-    GradientDrawable fondo = new GradientDrawable();
-    fondo.setShape(GradientDrawable.RECTANGLE);
-    fondo.setCornerRadius(expandida ? 20f * dens : 38f * dens);
-    // fondo oscuro SEMITRANSPARENTE: se lee de día y de noche
-    fondo.setColor(Color.argb(235, 15, 18, 22));
-    fondo.setStroke(Math.round(1f * dens), Color.argb(60, 255, 255, 255));
-    cont.setBackground(fondo);
-
-    // ── velocidad, GRANDE, al centro — con color por zona ──
-    tvVel = texto(Typeface.DEFAULT_BOLD, expandida ? 52f : 24f, COLOR_NORMAL, Gravity.CENTER);
+    // ── velocidad: display LCD de 7 segmentos, GRANDE ──
+    lcdVel = new DigitoLCD(this);
     LinearLayout.LayoutParams lpVel = new LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-    if (expandida) lpVel.topMargin = Math.round(4f * dens);
-    cont.addView(tvVel, lpVel);
-    TextView tvU = texto(Typeface.DEFAULT_BOLD, expandida ? 12f : 8f, Color.argb(190, 160, 174, 192), Gravity.CENTER);
+        Math.round(118f * dens), Math.round(64f * dens));
+    lpVel.gravity = Gravity.CENTER_HORIZONTAL;
+    lpVel.topMargin = Math.round(4f * dens);
+    cont.addView(lcdVel, lpVel);
+
+    TextView tvU = texto(Typeface.DEFAULT_BOLD, 12f, Color.argb(190, 160, 174, 192), Gravity.CENTER);
     tvU.setText("km/h");
     cont.addView(tvU, new LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-    if (!expandida) {
-      // burbuja CHICA: solo la velocidad, que quepa redondita
-      cont.setGravity(Gravity.CENTER);
-      return cont;
-    }
-
-    // ── burbuja GRANDE: km del día | km totales ──
+    // ── km del día | km totales ──
     LinearLayout filaKm = new LinearLayout(this);
     filaKm.setOrientation(LinearLayout.HORIZONTAL);
     filaKm.setGravity(Gravity.CENTER);
@@ -513,10 +618,10 @@ public class VelocimetroService extends Service {
     cont.addView(tvAceite, new LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
     barra = new View(this);
-    GradientDrawable fdb = new GradientDrawable();
-    fdb.setCornerRadius(2f * dens);
-    fdb.setColor(Color.argb(60, 255, 255, 255));
-    barra.setBackground(fdb);
+    GradientDrawable fdb2 = new GradientDrawable();
+    fdb2.setCornerRadius(2f * dens);
+    fdb2.setColor(Color.argb(60, 255, 255, 255));
+    barra.setBackground(fdb2);
     LinearLayout.LayoutParams lpBarra = new LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT, Math.round(4f * dens));
     lpBarra.topMargin = Math.round(5f * dens);
@@ -565,25 +670,43 @@ public class VelocimetroService extends Service {
 
   private void pintarTodo() { pintarVelocidad(); pintarKilometros(); pintarAceite(); pintarHoraFecha(); }
 
-  /** 🎨 color de la velocidad por zona (cian → amarillo → rojo),
-   *  y PARPADEO rojo/blanco cuando estás en exceso */
+  /** 🎨 color de la velocidad por zona (acento → amarillo → rojo),
+   *  PARPADEO rojo/blanco en exceso y destello blanco/acento al
+   *  batir el récord */
   private int colorVelocidad() {
     if (excesoActivo && velKmh >= limiteExcesoKmh) {
       return parpadeoOn ? Color.WHITE : COLOR_ROJO;
     }
+    if (SystemClock.elapsedRealtime() < celebracionHastaRT) {
+      return parpadeoOn ? Color.WHITE : acentoColor;
+    }
     if (velKmh >= zonaRojaKmh) return COLOR_ROJO;
     if (velKmh >= zonaAmarillaKmh) return COLOR_AMARILLO;
-    return COLOR_NORMAL;
+    return acentoColor;
   }
 
   private void pintarVelocidad() {
-    final TextView v = tvVel;
-    if (v == null) return;
+    final DigitoLCD lcd = lcdVel;
+    if (lcd == null) return;
     final int vel = (int) Math.round(Math.max(0.0, Math.min(velKmh, 999.0)));
     final int color = colorVelocidad();
+    final float dens = getResources().getDisplayMetrics().density;
     hilo.post(new Runnable() { @Override public void run() {
-      v.setText(String.valueOf(vel));
-      v.setTextColor(color);
+      lcd.fijar(String.valueOf(vel), color);
+      // borde vivo: el vidrio se ilumina del color de la zona
+      if (fondoBurbuja != null) {
+        fondoBurbuja.setStroke(Math.round(1.2f * dens), (color & 0x00FFFFFF) | 0x73000000);
+      }
+      // barrita de la cápsula: se llena con la velocidad
+      if (barraLleno != null && barraLlenoMaxPx > 0) {
+        android.view.ViewGroup.LayoutParams lp = barraLleno.getLayoutParams();
+        lp.width = Math.round(barraLlenoMaxPx * (float) Math.max(0.0, Math.min(velKmh, 120.0)) / 120f);
+        barraLleno.setLayoutParams(lp);
+        GradientDrawable fd = new GradientDrawable();
+        fd.setCornerRadius(2f * dens);
+        fd.setColor(color);
+        try { barraLleno.setBackground(fd); } catch (Throwable ignored) { }
+      }
     } });
   }
 
@@ -708,16 +831,20 @@ public class VelocimetroService extends Service {
       expandida = p.getBoolean("expandida", true);
       burbujaX = p.getInt("burbuja_x", -1);
       burbujaY = p.getInt("burbuja_y", -1);
-      // zonas + exceso
+      // zonas + exceso + acento
       zonaAmarillaKmh = p.getFloat("zona_amarilla", 40f);
       zonaRojaKmh = p.getFloat("zona_roja", 70f);
       limiteExcesoKmh = p.getFloat("limite_exceso", 80f);
       excesoActivo = p.getBoolean("exceso_on", true);
+      acentoColor = p.getInt("acento", Color.rgb(34, 211, 238));
       // estadísticas
       maxVelHoy = p.getFloat("max_hoy", 0f);
       recordVel = p.getFloat("record_vel", 0f);
       sumaVelDt = p.getFloat("suma_vel_dt", 0f);
       tiempoMovidoMs = p.getLong("tiempo_movido_ms", 0L);
+      // récord al encender (para la celebración de "lo batiste")
+      recordArranque = recordVel;
+      celebrado = recordArranque <= 10.0; // sin récord previo → no festeja
       // día
       dayStamp = p.getInt("day_stamp", 0);
       int hoy = selloDia(java.util.Calendar.getInstance());
@@ -758,6 +885,7 @@ public class VelocimetroService extends Service {
         .putFloat("zona_roja", (float) zonaRojaKmh)
         .putFloat("limite_exceso", (float) limiteExcesoKmh)
         .putBoolean("exceso_on", excesoActivo)
+        .putInt("acento", acentoColor)
         .putFloat("max_hoy", (float) maxVelHoy)
         .putFloat("record_vel", (float) recordVel)
         .putFloat("suma_vel_dt", (float) sumaVelDt)
@@ -899,8 +1027,8 @@ public class VelocimetroService extends Service {
     } catch (Throwable ignored) { }
   }
 
-  /** 🎨 cambia zonas de color + límite de exceso — en vivo */
-  public static void ajustarVisual(Context ctx, double amarilla, double roja, double limite, boolean excesoOn) {
+  /** 🎨 cambia zonas de color + límite de exceso + acento — en vivo */
+  public static void ajustarVisual(Context ctx, double amarilla, double roja, double limite, boolean excesoOn, int acento) {
     try {
       SharedPreferences p = ctx.getSharedPreferences("velocimetro", Context.MODE_PRIVATE);
       SharedPreferences.Editor e = p.edit();
@@ -908,12 +1036,14 @@ public class VelocimetroService extends Service {
       if (roja > amarilla) e.putFloat("zona_roja", (float) roja);
       if (limite > roja) e.putFloat("limite_exceso", (float) limite);
       e.putBoolean("exceso_on", excesoOn);
+      if (acento != 0) e.putInt("acento", acento);
       e.apply();
       if (instancia != null) {
         if (amarilla > 0) instancia.zonaAmarillaKmh = amarilla;
         if (roja > amarilla) instancia.zonaRojaKmh = roja;
         if (limite > roja) instancia.limiteExcesoKmh = limite;
         instancia.excesoActivo = excesoOn;
+        if (acento != 0) instancia.acentoColor = acento;
         instancia.sucio = true;
         instancia.pintarVelocidad();
       }

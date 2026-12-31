@@ -17,14 +17,20 @@ Hija del esqueleto **TrackStack** 🧱 (la madre de la familia Track), con el co
 
 ## Qué hace
 
-- **Velocidad en vivo** (km/h) grande y al centro — matemática de Rider Track v2: doppler del chip GPS → Pitágoras entre fixes → suavizado EMA (el número no tiembla).
-- **🎨 Zonas de color**: mientras acelerás, el velocímetro y la burbuja van cambiando de color — cian tranqui → **amarillo** → **rojo** (umbrales configurables en Ajustes). El panel tiene **aguja** que gira como un velocímetro de moto de verdad.
+- **Velocidad en vivo** con **display LCD de 7 segmentos** (dibujado a mano en SVG/Canvas, sin fuentes externas — como el LCD de un tablero de verdad).
+- **Tablero de moto de verdad**: aro con **zonas pintadas** (acento → tramo amarillo → tramo rojo, estilo redline), **marcas cada 10 km/h** (mayores cada 20) y **números (0, 20, … 120)** alrededor del aro.
+- **Aguja cónica con física**: al acelerar fuerte se pasa un toque y vuelve (resorte amortiguado), como aguja mecánica. **Marcador de punta** del día: rayita punteada clavada en tu máxima.
+- **Modo pantalla completa**: tocá el tablero → la velocidad pasa a ocupar toda la pantalla (ideal con sol fuerte).
+- **🎨 Zonas de color**: mientras acelerás, el velocímetro y la burbuja van cambiando de color — acento tranqui → **amarillo** → **rojo** (umbrales configurables en Ajustes).
 - **⚠️ Aviso de exceso**: al pasar el límite (ej. 80 km/h) la burbuja **parpadea en rojo** y el teléfono **vibra una vez** — te avisa sin mirar la pantalla.
+- **🎉 Celebración de récord**: al batir tu récord histórico, la aguja da una vuelta completa + doble vibración de festejo.
+- **🫧 Burbuja con vidrio oscuro**: degradado sutil + **borde iluminado del color de la zona** (parpadea en exceso), se **atenúa sola de noche**. Al achicarla queda una **cápsula** con número + barrita que se llena. Expandir/achicar tiene **animación de escala**.
 - **📊 Estadísticas del día**: velocidad máxima (punta), promedio en movimiento, tiempo en marcha y récord histórico — todo automático.
 - **Km del día**: suben al mismo tiempo que el total, en vivo, sin tocar nada. Se **reinician solos a medianoche** (y quedan en el gráfico semanal).
 - **Kilometraje total** acumulado — sobrevive cierres, reinicios y años.
 - **Recordatorio de aceite**: configurás cada cuántos km toca (default 2000) y la burbuja muestra cuántos llevás y cuántos faltan, con **semáforo verde → amarillo → rojo**. Un botón reinicia el contador cuando hacés el cambio — y cada cambio queda **anotado en el historial** (fecha + km).
 - **📈 Gráfico semanal**: barras de km de los últimos 7 días (pestaña Aceite).
+- **🎨 Color de la app a elegir**: cian de la familia, verde, naranja, violeta o rosa — cambia al toque panel, burbuja y toda la app.
 - **Todo se guarda en el teléfono** (SharedPreferences) — nada va a la nube.
 
 ## La burbujita en moto

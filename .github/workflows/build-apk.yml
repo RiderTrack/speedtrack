@@ -88,12 +88,13 @@ jobs:
       # (Mismo mecanismo del VigilanteService de PowerTrack, pero
       # con las fuentes en el repo — más fáciles de editar.)
       # ═══════════════════════════════════════════════════════
-      - name: Install native speedometer (service + plugin + boot receiver)
+      - name: Install native speedometer (service + plugin + LCD + boot receiver)
         run: |
           JAVA_DIR="android/app/src/main/java/com/ridertrack/speedtrack"
           mkdir -p "$JAVA_DIR"
           cp android-plugin/VelocimetroService.java "$JAVA_DIR/"
           cp android-plugin/VelocimetroPlugin.java   "$JAVA_DIR/"
+          cp android-plugin/DigitoLCD.java          "$JAVA_DIR/"
           cp android-plugin/ArranqueReceiver.java    "$JAVA_DIR/"
           rm -f "$JAVA_DIR/MainActivity.kt"
           cp android-plugin/MainActivity.java "$JAVA_DIR/"

@@ -187,24 +187,30 @@ public class VelocimetroPlugin extends Plugin {
     }
   }
 
-  /** Aplica (si vienen en el call) las zonas y el límite de exceso. */
+  /** Aplica (si vienen en el call) las zonas, el límite y el acento. */
   private void aplicarVisual(PluginCall call) {
     try {
       Double zA = call.getDouble("zonaAmarillaKm");
       Double zR = call.getDouble("zonaRojaKm");
       Double lim = call.getDouble("limiteExcesoKmh");
       Boolean excesoOn = call.getBoolean("excesoActivo");
+      String acento = call.getString("acento");
       double amarilla = zA != null && zA > 0 ? zA : 0.0;
       double roja = zR != null && zR > 0 ? zR : 0.0;
       double limite = lim != null && lim > 0 ? lim : 0.0;
       boolean on = excesoOn != null ? excesoOn : true;
-      if (amarilla > 0 || roja > 0 || limite > 0 || excesoOn != null) {
+      int acentoColor = 0;
+      if (acento != null && acento.startsWith("#") && (acento.length() == 7 || acento.length() == 9)) {
+        try { acentoColor = android.graphics.Color.parseColor(acento); } catch (Throwable ignored) { }
+      }
+      if (amarilla > 0 || roja > 0 || limite > 0 || excesoOn != null || acentoColor != 0) {
         // valores ya guardados para los que no vengan en este call
         android.content.SharedPreferences p = getContext().getSharedPreferences("velocimetro", android.content.Context.MODE_PRIVATE);
         if (amarilla <= 0) amarilla = p.getFloat("zona_amarilla", 40f);
         if (roja <= 0) roja = p.getFloat("zona_roja", 70f);
         if (limite <= 0) limite = p.getFloat("limite_exceso", 80f);
-        VelocimetroService.ajustarVisual(getContext(), amarilla, roja, limite, on);
+        if (acentoColor == 0) acentoColor = p.getInt("acento", android.graphics.Color.rgb(34, 211, 238));
+        VelocimetroService.ajustarVisual(getContext(), amarilla, roja, limite, on, acentoColor);
       }
     } catch (Throwable ignored) {
       // sin zonas en el call — el servicio usa las guardadas
